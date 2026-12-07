@@ -18,11 +18,12 @@ namespace WindowHider
         internal string ProcessName { get; private set; }
         internal int ProcessId { get; private set; }
         internal bool IsHidden { get; private set; }
-        // The controller owns this bitmap. Copy it before retaining it across refreshes.
+        internal bool IsOwn { get; private set; }
+        // This bitmap is borrowed. Copy it before retaining it across refreshes.
         internal Image Image { get; private set; }
 
         internal TrayIconTarget(string key, string displayName, string processName, int processId,
-            bool isHidden, Image image)
+            bool isHidden, Image image, bool isOwn = false)
         {
             Key = key;
             DisplayName = displayName;
@@ -30,6 +31,7 @@ namespace WindowHider
             ProcessId = processId;
             IsHidden = isHidden;
             Image = image;
+            IsOwn = isOwn;
         }
     }
 
@@ -44,12 +46,14 @@ namespace WindowHider
         private readonly Dictionary<string, IconEntry> hiddenIcons = new Dictionary<string, IconEntry>(StringComparer.Ordinal);
         private readonly Dictionary<string, Image> thumbnails = new Dictionary<string, Image>(StringComparer.Ordinal);
         private readonly int currentProcessId = GetCurrentProcessId();
+        private IconEntry hiddenOwnIcon;
         private int shellProcess;
 
         public int HiddenIconCount { get { return hiddenIcons.Count; } }
         public bool HasHiddenIcons { get { return HiddenIconCount != 0; } }
         public bool LastHideHadErrors { get; private set; }
         public bool LastEnumerationSucceeded { get; private set; }
+        internal bool OwnIconHidden { get { return hiddenOwnIcon != null; } }
 
         public IList<TrayIconTarget> EnumerateIcons(int ownProcessId)
         {
@@ -152,9 +156,66 @@ namespace WindowHider
             return count;
         }
 
+        internal bool TryHideOwnIcon(string tooltip)
+        {
+            if (!RefreshShellProcess())
+                return false;
+            if (OwnIconHidden)
+                return true;
+
+            Dictionary<string, IconEntry> liveIcons;
+            if (!TryGetIcons(processId => processId == currentProcessId, false, null, out liveIcons))
+                return false;
+
+            try
+            {
+                IconEntry matchingIcon = null;
+                foreach (IconEntry icon in liveIcons.Values)
+                {
+                    if (!String.Equals(icon.Tooltip, tooltip, StringComparison.Ordinal))
+                        continue;
+                    if (matchingIcon != null)
+                        return false;
+                    matchingIcon = icon;
+                }
+                if (matchingIcon == null || !IsSameOwner(matchingIcon) || !SetHiddenState(matchingIcon.Identity, true))
+                    return false;
+
+                hiddenOwnIcon = matchingIcon;
+                liveIcons.Remove(matchingIcon.Key);
+                return true;
+            }
+            finally
+            {
+                DisposeEntries(liveIcons);
+            }
+        }
+
+        internal bool TryRestoreOwnIcon()
+        {
+            if (!OwnIconHidden)
+                return true;
+            if (!RefreshShellProcess())
+                return false;
+            if (OwnIconHidden && (!IsSameOwner(hiddenOwnIcon) || !SetHiddenState(hiddenOwnIcon.Identity, false)))
+                return false;
+            ForgetOwnIcon();
+            return true;
+        }
+
+        internal void ForgetOwnIcon()
+        {
+            if (hiddenOwnIcon == null)
+                return;
+            hiddenOwnIcon.Dispose();
+            hiddenOwnIcon = null;
+        }
+
         public void Dispose()
         {
             Restore();
+            TryRestoreOwnIcon();
+            ForgetOwnIcon();
             DisposeEntries(hiddenIcons);
             foreach (Image image in thumbnails.Values)
                 image.Dispose();
@@ -169,6 +230,7 @@ namespace WindowHider
             if (current != 0 && shellProcess != current)
             {
                 DisposeEntries(hiddenIcons);
+                ForgetOwnIcon();
                 shellProcess = current;
             }
             return current != 0;
@@ -184,7 +246,8 @@ namespace WindowHider
                     RemoveHiddenIcon(icon.Key);
             }
 
-            if (!RefreshShellProcess() || !TryGetIcons(ownProcessId, captureAll, captureKeys, out liveIcons))
+            if (!RefreshShellProcess() || !TryGetIcons(processId => processId != ownProcessId && processId != currentProcessId,
+                captureAll, captureKeys, out liveIcons))
                 return false;
 
             // An application can set its tray icon visible again while the hide is active.
@@ -234,7 +297,7 @@ namespace WindowHider
             return "进程 " + processId;
         }
 
-        private bool TryGetIcons(int ownProcessId, bool captureAll, HashSet<string> captureKeys,
+        private static bool TryGetIcons(Predicate<int> includesProcess, bool captureAll, HashSet<string> captureKeys,
             out Dictionary<string, IconEntry> icons)
         {
             // Explorer's callback enumerates active icons, including the overflow area.
@@ -248,7 +311,7 @@ namespace WindowHider
                 if (tray == null)
                     return false;
 
-                using (var snapshot = new IconSnapshot(currentProcessId, ownProcessId, captureAll, captureKeys))
+                using (var snapshot = new IconSnapshot(includesProcess, captureAll, captureKeys))
                 {
                     uint cookie;
                     if (tray.RegisterCallback(snapshot, out cookie) < 0 || tray.UnregisterCallback(cookie) < 0)
@@ -377,6 +440,7 @@ namespace WindowHider
             internal readonly uint ThreadId;
             internal readonly long ProcessStart;
             internal readonly string ExecutablePath;
+            internal readonly string Tooltip;
             private readonly string displayName;
             private readonly string processName;
             private SafeTrayIconHandle copiedIcon;
@@ -392,10 +456,10 @@ namespace WindowHider
                     processId, processStart, threadId, Identity.Window.ToInt64(), Identity.Id, Identity.Guid);
                 ExecutablePath = Marshal.PtrToStringUni(item.ExecutablePath);
                 processName = GetProcessName(ExecutablePath, processId);
-                string tooltip = Marshal.PtrToStringUni(item.Tooltip);
-                displayName = String.IsNullOrWhiteSpace(tooltip)
+                Tooltip = Marshal.PtrToStringUni(item.Tooltip);
+                displayName = String.IsNullOrWhiteSpace(Tooltip)
                     ? processName
-                    : tooltip.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+                    : Tooltip.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
                 // The callback's HICON belongs to Explorer and can change when the callback returns.
                 if (item.Icon != IntPtr.Zero && (captureAll || (captureKeys != null && captureKeys.Contains(Key))))
                     copiedIcon = CopyIcon(item.Icon);
@@ -446,16 +510,14 @@ namespace WindowHider
         {
             private readonly object sync = new object();
             private readonly Dictionary<int, long> processStarts = new Dictionary<int, long>();
-            private readonly int controllerProcessId;
-            private readonly int ignoredProcessId;
+            private readonly Predicate<int> includesProcess;
             private readonly bool captureAll;
             private readonly HashSet<string> captureKeys;
             private Dictionary<string, IconEntry> icons = new Dictionary<string, IconEntry>(StringComparer.Ordinal);
 
-            internal IconSnapshot(int controllerProcessId, int ignoredProcessId, bool captureAll, HashSet<string> captureKeys)
+            internal IconSnapshot(Predicate<int> includesProcess, bool captureAll, HashSet<string> captureKeys)
             {
-                this.controllerProcessId = controllerProcessId;
-                this.ignoredProcessId = ignoredProcessId;
+                this.includesProcess = includesProcess;
                 this.captureAll = captureAll;
                 this.captureKeys = captureKeys;
             }
@@ -470,7 +532,7 @@ namespace WindowHider
 
                     int processId;
                     uint threadId = GetWindowThreadProcessId(item.Window, out processId);
-                    if (threadId == 0 || processId == ignoredProcessId || processId == controllerProcessId)
+                    if (threadId == 0 || !includesProcess(processId))
                         return 0;
 
                     long processStart;

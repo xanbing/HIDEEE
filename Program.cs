@@ -6,8 +6,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("HIDEEE")]
 [assembly: AssemblyDescription("使用独立的全局快捷键隐藏和恢复窗口与托盘图标")]
 [assembly: AssemblyProduct("HIDEEE")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace WindowHider
 {

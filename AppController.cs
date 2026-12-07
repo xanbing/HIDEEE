@@ -10,6 +10,9 @@ namespace WindowHider
 {
     internal sealed class AppController : IDisposable
     {
+        private const string OwnTrayKey = "hideee";
+        private const string OwnTrayName = "HIDEEE";
+
         private sealed class HiddenWindow
         {
             internal WindowTarget Target;
@@ -31,6 +34,8 @@ namespace WindowHider
         private NotifyIcon ownTrayIcon;
         private ContextMenuStrip ownTrayMenu;
         private Icon appIcon;
+        private Image ownTrayImage;
+        private bool ownTrayIconRemoved;
         private bool settingsWriteFailed;
         private bool restoring;
         private bool disposed;
@@ -72,6 +77,7 @@ namespace WindowHider
         internal bool CanEnumerateExternalTrayIcons { get { return tray.LastEnumerationSucceeded; } }
         internal bool HasHiddenTargets { get { return hidden.Count > 0; } }
         internal bool HasHiddenTrayTargets { get { return tray.HasHiddenIcons; } }
+        internal bool OwnTrayIconHidden { get { return ownTrayIconRemoved || tray.OwnIconHidden; } }
         internal string Status { get; private set; }
         internal event EventHandler StateChanged;
 
@@ -79,7 +85,10 @@ namespace WindowHider
         {
             form = mainForm;
             appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            form.Icon = appIcon ?? SystemIcons.Application;
+            Icon icon = appIcon ?? SystemIcons.Application;
+            form.Icon = icon;
+            using (var smallIcon = new Icon(icon, SystemInformation.SmallIconSize))
+                ownTrayImage = smallIcon.ToBitmap();
             ownTrayMenu = new ContextMenuStrip();
             ownTrayMenu.Items.Add("打开 HIDEEE", null, delegate { Open(); });
             ownTrayMenu.Items.Add("隐藏目标窗口", null, delegate { HideTargets(); });
@@ -88,10 +97,15 @@ namespace WindowHider
             ownTrayMenu.Items.Add("恢复托盘图标", null, delegate { RestoreTrayTargets(); });
             ownTrayMenu.Items.Add(new ToolStripSeparator());
             ownTrayMenu.Items.Add("退出", null, delegate { form.Close(); });
+            CreateOwnTrayIcon();
+        }
+
+        private void CreateOwnTrayIcon()
+        {
             ownTrayIcon = new NotifyIcon
             {
                 Icon = appIcon ?? SystemIcons.Application,
-                Text = "HIDEEE",
+                Text = OwnTrayName,
                 ContextMenuStrip = ownTrayMenu,
                 Visible = true
             };
@@ -103,8 +117,43 @@ namespace WindowHider
 
         internal void MinimizeToNotificationArea()
         {
+            ShowOwnTrayIcon();
             if (form != null)
                 form.Hide();
+        }
+
+        internal void ToggleOwnTrayIcon()
+        {
+            if (form == null || form.IsDisposed)
+                return;
+            if (OwnTrayIconHidden)
+            {
+                ShowOwnTrayIcon();
+                Publish("已显示 HIDEEE 的托盘图标。");
+                return;
+            }
+
+            if (!tray.TryHideOwnIcon(OwnTrayName))
+            {
+                ownTrayIcon.Dispose();
+                ownTrayIcon = null;
+                ownTrayIconRemoved = true;
+            }
+            Publish("已隐藏 HIDEEE 的托盘图标。");
+        }
+
+        private void ShowOwnTrayIcon()
+        {
+            if (!OwnTrayIconHidden)
+                return;
+            if (!ownTrayIconRemoved && tray.TryRestoreOwnIcon())
+                return;
+
+            if (ownTrayIcon != null)
+                ownTrayIcon.Dispose();
+            tray.ForgetOwnIcon();
+            CreateOwnTrayIcon();
+            ownTrayIconRemoved = false;
         }
 
         private void Open()
@@ -139,8 +188,12 @@ namespace WindowHider
 
         internal IList<TrayIconTarget> EnumerateTrayIcons()
         {
-            IList<TrayIconTarget> icons = tray.EnumerateIcons(processId);
-            listedTrayIconKeys = new HashSet<string>(icons.Select(icon => icon.Key), StringComparer.Ordinal);
+            IList<TrayIconTarget> external = tray.EnumerateIcons(processId);
+            listedTrayIconKeys = new HashSet<string>(external.Select(icon => icon.Key), StringComparer.Ordinal);
+            var icons = new List<TrayIconTarget>(external.Count + 1);
+            if (ownTrayImage != null)
+                icons.Add(new TrayIconTarget(OwnTrayKey, OwnTrayName, OwnTrayName, processId, OwnTrayIconHidden, ownTrayImage, true));
+            icons.AddRange(external);
             return icons;
         }
 
@@ -415,6 +468,7 @@ namespace WindowHider
             {
                 if (ownTrayIcon != null) ownTrayIcon.Dispose();
                 if (ownTrayMenu != null) ownTrayMenu.Dispose();
+                if (ownTrayImage != null) ownTrayImage.Dispose();
                 if (appIcon != null) appIcon.Dispose();
                 checkTimer.Dispose();
                 hotkeys.Dispose();

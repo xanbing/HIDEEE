@@ -9,7 +9,7 @@ HIDEEE 是一款轻量的 Windows 免安装工具，可以分别用全局快捷�
 3. 在「托盘图标」中按图案和名称逐个勾选图标。默认按 **Ctrl+1** 隐藏，按 **Ctrl+2** 恢复。
 4. 点击「刷新列表」查看新出现的窗口或图标。四项快捷键都可以修改，点击「应用」保存。
 
-点击「本工具收起到托盘」可收起 HIDEEE 主窗口。双击 HIDEEE 的托盘图标或从其菜单选择「打开 HIDEEE」可重新打开。正常退出时，HIDEEE 会恢复已隐藏的目标窗口和图标。
+「托盘图标」页上方会显示 HIDEEE 自己的图标，可以用它旁边的按钮手动隐藏或显示。点击「本工具收起到托盘」会确保该图标可用。双击 HIDEEE 的托盘图标或从其菜单选择「打开 HIDEEE」可重新打开主窗口。正常退出时，HIDEEE 会恢复已隐藏的目标窗口和图标。
 
 托盘选项对应当前图标实例，应用重建图标后可能需要重新勾选。其他应用的托盘图标隐藏功能已在 Windows 10 22H2 验证，兼容性取决于 Windows 版本和应用。
 
@@ -25,7 +25,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ## English
 
-HIDEEE is a portable Windows utility. Use **Alt+Q / Alt+P** to hide and restore selected windows and their taskbar buttons, and **Ctrl+1 / Ctrl+2** for selected notification-area icons. The tray list includes each icon alongside its name. All four shortcuts are configurable. Use the app's own button to tuck it into the notification area and its tray menu to reopen it. External tray support has been verified on Windows 10 22H2. Download the executable from [GitHub Releases](../../releases/latest).
+HIDEEE is a portable Windows utility. Use **Alt+Q / Alt+P** to hide and restore selected windows and their taskbar buttons, and **Ctrl+1 / Ctrl+2** for selected notification-area icons. All four shortcuts are configurable. The tray list shows each icon alongside its name and has a separate manual control for HIDEEE's own icon. Use the app's own button to tuck it into the notification area and its tray menu to reopen it. External tray support has been verified on Windows 10 22H2. Download the executable from [GitHub Releases](../../releases/latest).
 
 ## License
 

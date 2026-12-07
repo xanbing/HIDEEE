@@ -21,6 +21,9 @@ namespace WindowHider
         private readonly ListView _trayIcons;
         private readonly ImageList _trayImages;
         private readonly List<Image> _trayImageCopies = new List<Image>();
+        private readonly PictureBox _ownTrayImage;
+        private readonly Label _ownTrayStatus;
+        private readonly Button _ownTrayToggle;
         private readonly Label _targetHint;
         private readonly ShortcutBox _hideShortcut;
         private readonly ShortcutBox _restoreShortcut;
@@ -43,8 +46,8 @@ namespace WindowHider
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Surface;
             ForeColor = Ink;
-            ClientSize = new Size(700, 586);
-            MinimumSize = new Size(620, 558);
+            ClientSize = new Size(700, 626);
+            MinimumSize = new Size(620, 598);
             StartPosition = FormStartPosition.CenterScreen;
 
             var layout = new TableLayoutPanel
@@ -119,7 +122,54 @@ namespace WindowHider
             _trayIcons.SmallImageList = _trayImages;
             _trayIcons.ItemChecked += TrayIconChecked;
             _trayPage = new TabPage("托盘图标") { Padding = new Padding(5), UseVisualStyleBackColor = true };
-            _trayPage.Controls.Add(_trayIcons);
+
+            var trayLayout = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = 2,
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty
+            };
+            trayLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            trayLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            trayLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            var ownTrayRow = new TableLayoutPanel
+            {
+                ColumnCount = 4,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, 4),
+                Padding = new Padding(8, 0, 6, 0),
+                BackColor = Color.FromArgb(232, 240, 243),
+                TabIndex = 0
+            };
+            ownTrayRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 25F));
+            ownTrayRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            ownTrayRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70F));
+            ownTrayRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132F));
+            ownTrayRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            _ownTrayImage = new PictureBox
+            {
+                AccessibleName = "HIDEEE 托盘图标",
+                Anchor = AnchorStyles.Left,
+                Margin = Padding.Empty,
+                Size = new Size(16, 16),
+                SizeMode = PictureBoxSizeMode.Zoom
+            };
+            _ownTrayStatus = CreateLabel(string.Empty, Secondary);
+            _ownTrayToggle = CreateButton("隐藏本工具图标", 132, false);
+            _ownTrayToggle.AccessibleDescription = "手动控制 HIDEEE 自己的托盘图标。";
+            _ownTrayToggle.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            _ownTrayToggle.Click += delegate { _controller.ToggleOwnTrayIcon(); };
+            ownTrayRow.Controls.Add(_ownTrayImage, 0, 0);
+            ownTrayRow.Controls.Add(CreateLabel("HIDEEE（本工具）", Ink), 1, 0);
+            ownTrayRow.Controls.Add(_ownTrayStatus, 2, 0);
+            ownTrayRow.Controls.Add(_ownTrayToggle, 3, 0);
+            trayLayout.Controls.Add(ownTrayRow, 0, 0);
+            _trayIcons.TabIndex = 1;
+            trayLayout.Controls.Add(_trayIcons, 0, 1);
+            _trayPage.Controls.Add(trayLayout);
             _targetTabs.TabPages.Add(_trayPage);
             _targetTabs.SelectedIndexChanged += delegate
             {
@@ -262,6 +312,7 @@ namespace WindowHider
                 _trayIcons.SmallImageList = null;
                 _trayImages.Dispose();
                 DisposeTrayImageCopies();
+                ReplaceOwnTrayImage(null);
             }
             base.Dispose(disposing);
         }
@@ -422,6 +473,7 @@ namespace WindowHider
             IList<TrayIconTarget> icons = _controller.EnumerateTrayIcons();
             var selected = new HashSet<string>(_controller.SelectedTrayIconKeys);
             var rows = new List<ListViewItem>(icons.Count);
+            Image ownImage = null;
             _trayIcons.BeginUpdate();
             try
             {
@@ -429,6 +481,12 @@ namespace WindowHider
                 DisposeTrayImageCopies();
                 foreach (TrayIconTarget icon in icons)
                 {
+                    if (icon.IsOwn)
+                    {
+                        ownImage = icon.Image;
+                        continue;
+                    }
+
                     var row = CreateTargetRow(icon.Key, icon.DisplayName, icon.ProcessName, icon.IsHidden, selected.Contains(icon.Key));
                     if (icon.Image != null)
                     {
@@ -446,12 +504,21 @@ namespace WindowHider
                 _trayIcons.EndUpdate();
             }
 
+            ReplaceOwnTrayImage(ownImage == null ? Icon.ToBitmap() : (Image)ownImage.Clone());
             if (!_controller.CanEnumerateExternalTrayIcons)
-                _targetHint.Text = "当前无法读取 Windows 托盘图标。可刷新列表后重试。";
-            else if (icons.Count == 0)
-                _targetHint.Text = "没有可选的托盘图标。打开目标程序后刷新列表。";
+                _targetHint.Text = "当前无法读取其他程序的托盘图标。可刷新列表后重试。";
+            else if (rows.Count == 0)
+                _targetHint.Text = "当前没有其他程序的托盘图标。";
             else
-                _targetHint.Text = "逐个勾选要隐藏的托盘图标。";
+                _targetHint.Text = "逐个勾选要用快捷键隐藏的托盘图标。";
+        }
+
+        private void ReplaceOwnTrayImage(Image image)
+        {
+            Image previous = _ownTrayImage.Image;
+            _ownTrayImage.Image = image;
+            if (previous != null)
+                previous.Dispose();
         }
 
         private void DisposeTrayImageCopies()
@@ -542,6 +609,9 @@ namespace WindowHider
 
         private void UpdateStatus()
         {
+            bool ownIconHidden = _controller.OwnTrayIconHidden;
+            _ownTrayStatus.Text = ownIconHidden ? "已隐藏" : "显示中";
+            _ownTrayToggle.Text = ownIconHidden ? "显示本工具图标" : "隐藏本工具图标";
             if (TrayTabActive)
             {
                 _hide.Text = "隐藏选中图标";
