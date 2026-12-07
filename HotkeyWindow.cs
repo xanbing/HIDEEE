@@ -133,11 +133,11 @@ namespace WindowHider
             PostMessage(target, WmOpen, IntPtr.Zero, IntPtr.Zero);
         }
 
-        internal bool TryConfigure(Hotkey hide, Hotkey restore, out string error)
+        internal bool TryConfigure(ICollection<Hotkey> requested, out string error)
         {
             error = "";
             var added = new List<int>();
-            foreach (var hotkey in new[] { hide, restore })
+            foreach (var hotkey in requested)
             {
                 if (registered.ContainsValue(hotkey))
                     continue;
@@ -154,7 +154,7 @@ namespace WindowHider
 
             foreach (int id in new List<int>(registered.Keys))
             {
-                if (!registered[id].Equals(hide) && !registered[id].Equals(restore))
+                if (!requested.Contains(registered[id]))
                     Unregister(id);
             }
             return true;

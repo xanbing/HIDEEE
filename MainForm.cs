@@ -11,6 +11,7 @@ namespace WindowHider
         private static readonly Color Secondary = Color.FromArgb(74, 95, 108);
         private static readonly Color Surface = Color.FromArgb(247, 249, 250);
         private static readonly Color Accent = Color.FromArgb(0, 111, 103);
+        private static readonly Color InactiveAccent = Color.FromArgb(219, 232, 231);
         private static readonly Color Error = Color.FromArgb(163, 39, 42);
 
         private readonly AppController _controller;
@@ -18,9 +19,15 @@ namespace WindowHider
         private readonly TabPage _trayPage;
         private readonly ListView _windows;
         private readonly ListView _trayIcons;
+        private readonly ImageList _trayImages;
+        private readonly List<Image> _trayImageCopies = new List<Image>();
         private readonly Label _targetHint;
         private readonly ShortcutBox _hideShortcut;
         private readonly ShortcutBox _restoreShortcut;
+        private readonly ShortcutBox _trayHideShortcut;
+        private readonly ShortcutBox _trayRestoreShortcut;
+        private readonly ShortcutBox[] _shortcutEditors;
+        private readonly Button _hide;
         private readonly Button _restore;
         private readonly Label _status;
         private bool _updatingTargets;
@@ -36,8 +43,8 @@ namespace WindowHider
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Surface;
             ForeColor = Ink;
-            ClientSize = new Size(700, 540);
-            MinimumSize = new Size(620, 510);
+            ClientSize = new Size(700, 586);
+            MinimumSize = new Size(620, 558);
             StartPosition = FormStartPosition.CenterScreen;
 
             var layout = new TableLayoutPanel
@@ -68,7 +75,7 @@ namespace WindowHider
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 29F));
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 8F));
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 80F));
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             layout.Controls.Add(body, 0, 1);
@@ -108,6 +115,8 @@ namespace WindowHider
             _targetTabs.TabPages.Add(windowPage);
 
             _trayIcons = CreateTargetList("托盘图标", "图标名称");
+            _trayImages = new ImageList { ColorDepth = ColorDepth.Depth32Bit };
+            _trayIcons.SmallImageList = _trayImages;
             _trayIcons.ItemChecked += TrayIconChecked;
             _trayPage = new TabPage("托盘图标") { Padding = new Padding(5), UseVisualStyleBackColor = true };
             _trayPage.Controls.Add(_trayIcons);
@@ -121,24 +130,44 @@ namespace WindowHider
             _targetHint = CreateLabel(string.Empty, Secondary);
             body.Controls.Add(_targetHint, 0, 2);
 
-            var shortcutRow = new FlowLayoutPanel
+            var shortcutGrid = new TableLayoutPanel
             {
+                ColumnCount = 4,
+                RowCount = 3,
                 Dock = DockStyle.Fill,
                 Margin = Padding.Empty,
-                WrapContents = false,
                 TabIndex = 2
             };
-            _hideShortcut = new ShortcutBox("隐藏快捷键", _controller.HideHotkey, SetShortcutFeedback);
-            _restoreShortcut = new ShortcutBox("恢复快捷键", _controller.RestoreHotkey, SetShortcutFeedback);
-            AddShortcutEditor(shortcutRow, _hideShortcut, 0);
-            AddShortcutEditor(shortcutRow, _restoreShortcut, 1);
-            var apply = CreateButton("应用", 78, false);
-            apply.TabIndex = 2;
-            apply.Margin = new Padding(0, 1, 0, 0);
+            shortcutGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100F));
+            shortcutGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            shortcutGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            shortcutGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 111F));
+            shortcutGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 22F));
+            shortcutGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            shortcutGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            shortcutGrid.Controls.Add(CreateLabel("全局快捷键", Ink), 0, 0);
+            shortcutGrid.Controls.Add(CreateLabel("隐藏", Secondary), 1, 0);
+            shortcutGrid.Controls.Add(CreateLabel("恢复", Secondary), 2, 0);
+            shortcutGrid.Controls.Add(CreateLabel("窗口", Ink), 0, 1);
+            shortcutGrid.Controls.Add(CreateLabel("托盘图标", Ink), 0, 2);
+            _hideShortcut = new ShortcutBox("隐藏窗口快捷键", _controller.HideHotkey, SetShortcutFeedback);
+            _restoreShortcut = new ShortcutBox("恢复窗口快捷键", _controller.RestoreHotkey, SetShortcutFeedback);
+            _trayHideShortcut = new ShortcutBox("隐藏托盘图标快捷键", _controller.TrayHideHotkey, SetShortcutFeedback);
+            _trayRestoreShortcut = new ShortcutBox("恢复托盘图标快捷键", _controller.TrayRestoreHotkey, SetShortcutFeedback);
+            _shortcutEditors = new[] { _hideShortcut, _restoreShortcut, _trayHideShortcut, _trayRestoreShortcut };
+            for (int index = 0; index < _shortcutEditors.Length; index++)
+            {
+                _shortcutEditors[index].TabIndex = index;
+                shortcutGrid.Controls.Add(_shortcutEditors[index], 1 + index % 2, 1 + index / 2);
+            }
+            var apply = CreateButton("应用快捷键", 111, false);
+            apply.TabIndex = _shortcutEditors.Length;
+            apply.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            apply.Margin = new Padding(0, 0, 0, 3);
             apply.Click += ApplyShortcuts;
-            shortcutRow.Controls.Add(apply);
-            body.Controls.Add(shortcutRow, 0, 4);
-            body.Controls.Add(CreateLabel("在输入框内按下新的组合键，再点“应用”。", Secondary), 0, 5);
+            shortcutGrid.Controls.Add(apply, 3, 2);
+            body.Controls.Add(shortcutGrid, 0, 4);
+            body.Controls.Add(CreateLabel("在输入框按下新组合键，再点“应用快捷键”。", Secondary), 0, 5);
 
             var actions = new TableLayoutPanel
             {
@@ -157,14 +186,26 @@ namespace WindowHider
             tuckAway.TabIndex = 0;
             tuckAway.Click += delegate { _controller.MinimizeToNotificationArea(); };
             actions.Controls.Add(tuckAway, 0, 0);
-            _restore = CreateButton("立即恢复", 96, false);
+            _restore = CreateButton("恢复窗口", 96, false);
             _restore.TabIndex = 1;
-            _restore.Click += delegate { _controller.RestoreTargets(); };
+            _restore.Click += delegate
+            {
+                if (TrayTabActive)
+                    _controller.RestoreTrayTargets();
+                else
+                    _controller.RestoreTargets();
+            };
             actions.Controls.Add(_restore, 2, 0);
-            var hide = CreateButton("立即隐藏", 111, true);
-            hide.TabIndex = 2;
-            hide.Click += delegate { _controller.HideTargets(); };
-            actions.Controls.Add(hide, 3, 0);
+            _hide = CreateButton("隐藏选中窗口", 111, true);
+            _hide.TabIndex = 2;
+            _hide.Click += delegate
+            {
+                if (TrayTabActive)
+                    _controller.HideTrayTargets();
+                else
+                    _controller.HideTargets();
+            };
+            actions.Controls.Add(_hide, 3, 0);
             body.Controls.Add(actions, 0, 6);
 
             _status = CreateLabel(string.Empty, Ink);
@@ -182,17 +223,13 @@ namespace WindowHider
             if (!Visible || !ContainsFocus)
                 return false;
 
-            if (_hideShortcut.Focused)
+            foreach (ShortcutBox editor in _shortcutEditors)
             {
-                _hideShortcut.SetHotkey(hotkey);
-                SetShortcutFeedback("快捷键已输入，点“应用”保存。", false);
-                return true;
-            }
+                if (!editor.Focused)
+                    continue;
 
-            if (_restoreShortcut.Focused)
-            {
-                _restoreShortcut.SetHotkey(hotkey);
-                SetShortcutFeedback("快捷键已输入，点“应用”保存。", false);
+                editor.SetHotkey(hotkey);
+                SetShortcutFeedback("快捷键已输入，点“应用快捷键”保存。", false);
                 return true;
             }
 
@@ -202,6 +239,9 @@ namespace WindowHider
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            int trayIconSize = (int)Math.Round(16F * CurrentAutoScaleDimensions.Width / 96F);
+            trayIconSize = Math.Max(16, Math.Min(256, trayIconSize));
+            _trayImages.ImageSize = new Size(trayIconSize, trayIconSize);
             _shown = true;
             RefreshActiveTargetList();
             ActiveControl = _windows;
@@ -217,9 +257,16 @@ namespace WindowHider
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
                 _controller.StateChanged -= ControllerStateChanged;
+                _trayIcons.SmallImageList = null;
+                _trayImages.Dispose();
+                DisposeTrayImageCopies();
+            }
             base.Dispose(disposing);
         }
+
+        private bool TrayTabActive { get { return _targetTabs.SelectedTab == _trayPage; } }
 
         private Control CreateHeader()
         {
@@ -238,7 +285,7 @@ namespace WindowHider
             var title = CreateLabel(Text, Color.White);
             title.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
             header.Controls.Add(title, 0, 0);
-            header.Controls.Add(CreateLabel("HIDEEE 主窗口也会随快捷键隐藏和恢复。", Color.FromArgb(210, 230, 235)), 0, 1);
+            header.Controls.Add(CreateLabel("窗口和托盘图标各用一组快捷键。", Color.FromArgb(210, 230, 235)), 0, 1);
             return header;
         }
 
@@ -302,21 +349,11 @@ namespace WindowHider
             return list;
         }
 
-        private static void AddShortcutEditor(FlowLayoutPanel row, ShortcutBox box, int index)
-        {
-            var label = CreateLabel(box.AccessibleName, Ink);
-            label.Dock = DockStyle.None;
-            label.Size = new Size(75, 29);
-            label.Margin = new Padding(index == 0 ? 0 : 14, 1, 0, 0);
-            row.Controls.Add(label);
-            box.TabIndex = index;
-            row.Controls.Add(box);
-        }
-
         private void ApplyShortcuts(object sender, EventArgs e)
         {
             string error;
-            if (!_controller.TrySetHotkeys(_hideShortcut.Hotkey, _restoreShortcut.Hotkey, out error))
+            if (!_controller.TrySetHotkeys(_hideShortcut.Hotkey, _restoreShortcut.Hotkey,
+                _trayHideShortcut.Hotkey, _trayRestoreShortcut.Hotkey, out error))
             {
                 SetShortcutFeedback(string.IsNullOrEmpty(error) ? "无法应用快捷键。" : error, true);
                 return;
@@ -324,6 +361,8 @@ namespace WindowHider
 
             _hideShortcut.SetHotkey(_controller.HideHotkey);
             _restoreShortcut.SetHotkey(_controller.RestoreHotkey);
+            _trayHideShortcut.SetHotkey(_controller.TrayHideHotkey);
+            _trayRestoreShortcut.SetHotkey(_controller.TrayRestoreHotkey);
             SetShortcutFeedback("快捷键已应用。", false);
         }
 
@@ -352,7 +391,7 @@ namespace WindowHider
             _updatingTargets = true;
             try
             {
-                if (_targetTabs.SelectedTab == _trayPage)
+                if (TrayTabActive)
                     RefreshTrayList();
                 else
                     RefreshWindowList();
@@ -373,7 +412,9 @@ namespace WindowHider
                 rows.Add(CreateTargetRow(window.Handle, window.Title, window.ProcessName, window.IsHidden, selected.Contains(window.Handle)));
 
             ReplaceTargetRows(_windows, rows);
-            _targetHint.Text = "勾选窗口后，隐藏时也会收起对应的任务栏按钮。";
+            _targetHint.Text = windows.Count == 0
+                ? "没有可选的目标窗口。打开目标程序后刷新列表。"
+                : "勾选窗口后，隐藏时也会收起对应的任务栏按钮。";
         }
 
         private void RefreshTrayList()
@@ -381,19 +422,44 @@ namespace WindowHider
             IList<TrayIconTarget> icons = _controller.EnumerateTrayIcons();
             var selected = new HashSet<string>(_controller.SelectedTrayIconKeys);
             var rows = new List<ListViewItem>(icons.Count);
-            foreach (TrayIconTarget icon in icons)
+            _trayIcons.BeginUpdate();
+            try
             {
-                string process = icon.IsOwn ? icon.ProcessName + "（本工具）" : icon.ProcessName;
-                rows.Add(CreateTargetRow(icon.Key, icon.DisplayName, process, icon.IsHidden, selected.Contains(icon.Key)));
+                _trayImages.Images.Clear();
+                DisposeTrayImageCopies();
+                foreach (TrayIconTarget icon in icons)
+                {
+                    var row = CreateTargetRow(icon.Key, icon.DisplayName, icon.ProcessName, icon.IsHidden, selected.Contains(icon.Key));
+                    if (icon.Image != null)
+                    {
+                        var image = (Image)icon.Image.Clone();
+                        _trayImageCopies.Add(image);
+                        row.ImageIndex = _trayImages.Images.Count;
+                        _trayImages.Images.Add(image);
+                    }
+                    rows.Add(row);
+                }
+                ReplaceTargetRows(_trayIcons, rows);
+            }
+            finally
+            {
+                _trayIcons.EndUpdate();
             }
 
-            ReplaceTargetRows(_trayIcons, rows);
-            if (icons.Count == 0)
-                _targetHint.Text = "未读取到托盘图标。可点击“刷新列表”重试。";
-            else if (!_controller.CanEnumerateExternalTrayIcons)
-                _targetHint.Text = "当前只列出 HIDEEE 自己的托盘图标。可刷新列表后重试。";
+            if (!_controller.CanEnumerateExternalTrayIcons)
+                _targetHint.Text = "当前无法读取 Windows 托盘图标。可刷新列表后重试。";
+            else if (icons.Count == 0)
+                _targetHint.Text = "没有可选的托盘图标。打开目标程序后刷新列表。";
             else
-                _targetHint.Text = "逐个勾选要隐藏的图标。勾选 HIDEEE 也会隐藏本工具的托盘图标。";
+                _targetHint.Text = "逐个勾选要隐藏的托盘图标。";
+        }
+
+        private void DisposeTrayImageCopies()
+        {
+            foreach (Image image in _trayImageCopies)
+                image.Dispose();
+
+            _trayImageCopies.Clear();
         }
 
         private static ListViewItem CreateTargetRow(object key, string name, string process, bool hidden, bool isChecked)
@@ -476,7 +542,22 @@ namespace WindowHider
 
         private void UpdateStatus()
         {
-            _restore.Enabled = _controller.HasHiddenTargets;
+            if (TrayTabActive)
+            {
+                _hide.Text = "隐藏选中图标";
+                _restore.Text = "恢复图标";
+                _hide.Enabled = _trayIcons.CheckedItems.Count > 0;
+                _restore.Enabled = _controller.HasHiddenTrayTargets;
+            }
+            else
+            {
+                _hide.Text = "隐藏选中窗口";
+                _restore.Text = "恢复窗口";
+                _hide.Enabled = _windows.CheckedItems.Count > 0;
+                _restore.Enabled = _controller.HasHiddenTargets;
+            }
+            _hide.BackColor = _hide.Enabled ? Accent : InactiveAccent;
+            _hide.FlatAppearance.BorderColor = _hide.BackColor;
             string message = _controller.Status;
             if (string.IsNullOrEmpty(message))
                 message = string.Format("已选择 {0} 个窗口和 {1} 个托盘图标。", _controller.SelectedHandles.Count, _controller.SelectedTrayIconKeys.Count);
@@ -497,8 +578,8 @@ namespace WindowHider
             {
                 AccessibleName = label;
                 AccessibleDescription = "聚焦后按下新的组合键。支持 Ctrl、Alt 和 Shift。";
-                Width = 132;
-                Margin = new Padding(0, 4, 8, 0);
+                Dock = DockStyle.Top;
+                Margin = new Padding(0, 3, 12, 0);
                 ReadOnly = true;
                 ShortcutsEnabled = false;
                 BackColor = Color.White;
@@ -540,7 +621,7 @@ namespace WindowHider
                 }
 
                 SetHotkey(hotkey);
-                _feedback("快捷键已输入，点“应用”保存。", false);
+                _feedback("快捷键已输入，点“应用快捷键”保存。", false);
                 return true;
             }
 

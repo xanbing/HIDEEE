@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace WindowHider
 {
@@ -14,17 +18,18 @@ namespace WindowHider
         internal string ProcessName { get; private set; }
         internal int ProcessId { get; private set; }
         internal bool IsHidden { get; private set; }
-        internal bool IsOwn { get; private set; }
+        // The controller owns this bitmap. Copy it before retaining it across refreshes.
+        internal Image Image { get; private set; }
 
         internal TrayIconTarget(string key, string displayName, string processName, int processId,
-            bool isHidden, bool isOwn)
+            bool isHidden, Image image)
         {
             Key = key;
             DisplayName = displayName;
             ProcessName = processName;
             ProcessId = processId;
             IsHidden = isHidden;
-            IsOwn = isOwn;
+            Image = image;
         }
     }
 
@@ -34,30 +39,48 @@ namespace WindowHider
         private const uint StateFlag = 0x08;
         private const uint GuidFlag = 0x20;
         private const uint HiddenState = 0x01;
+        private const int ThumbnailSize = 16;
         private static readonly Guid TrayNotifyClass = new Guid("25DEAD04-1EAC-4911-9E3A-AD0A4AB560FD");
         private readonly Dictionary<string, IconEntry> hiddenIcons = new Dictionary<string, IconEntry>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Image> thumbnails = new Dictionary<string, Image>(StringComparer.Ordinal);
         private readonly int currentProcessId = GetCurrentProcessId();
-        private IconEntry hiddenOwnIcon;
         private int shellProcess;
 
         public int HiddenIconCount { get { return hiddenIcons.Count; } }
         public bool HasHiddenIcons { get { return HiddenIconCount != 0; } }
         public bool LastHideHadErrors { get; private set; }
         public bool LastEnumerationSucceeded { get; private set; }
-        internal bool OwnIconHidden { get { return hiddenOwnIcon != null; } }
 
         public IList<TrayIconTarget> EnumerateIcons(int ownProcessId)
         {
             Dictionary<string, IconEntry> liveIcons;
-            LastEnumerationSucceeded = ScanIcons(ownProcessId, out liveIcons);
+            LastEnumerationSucceeded = ScanIcons(ownProcessId, true, null, out liveIcons);
             var result = new List<TrayIconTarget>();
-            foreach (IconEntry icon in liveIcons.Values)
-                result.Add(icon.ToTarget(false));
-            foreach (IconEntry icon in hiddenIcons.Values)
+            try
             {
-                if (icon.ProcessId != ownProcessId)
-                    result.Add(icon.ToTarget(true));
+                foreach (IconEntry icon in liveIcons.Values)
+                    result.Add(icon.ToTarget(false, UpdateThumbnail(icon)));
+                foreach (IconEntry icon in hiddenIcons.Values)
+                {
+                    if (icon.ProcessId != ownProcessId)
+                        result.Add(icon.ToTarget(true, UpdateThumbnail(icon)));
+                }
             }
+            finally
+            {
+                DisposeEntries(liveIcons);
+            }
+            var listedKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (TrayIconTarget target in result)
+                listedKeys.Add(target.Key);
+            foreach (string key in new List<string>(thumbnails.Keys))
+            {
+                if (listedKeys.Contains(key))
+                    continue;
+                thumbnails[key].Dispose();
+                thumbnails.Remove(key);
+            }
+
             result.Sort(delegate(TrayIconTarget left, TrayIconTarget right)
             {
                 int name = StringComparer.CurrentCultureIgnoreCase.Compare(left.DisplayName, right.DisplayName);
@@ -73,73 +96,37 @@ namespace WindowHider
                 return 0;
 
             Dictionary<string, IconEntry> liveIcons;
-            if (!ScanIcons(currentProcessId, out liveIcons))
+            if (!ScanIcons(currentProcessId, false, new HashSet<string>(selectedKeys, StringComparer.Ordinal), out liveIcons))
             {
                 LastHideHadErrors = true;
                 return 0;
             }
 
             int count = 0;
-            foreach (string key in selectedKeys)
+            try
             {
-                IconEntry icon;
-                if (String.IsNullOrEmpty(key) || !liveIcons.TryGetValue(key, out icon) || !IsSameOwner(icon))
-                    continue;
-
-                if (!SetHiddenState(icon.Identity, true))
+                foreach (string key in selectedKeys)
                 {
-                    LastHideHadErrors = true;
-                    continue;
-                }
+                    IconEntry icon;
+                    if (String.IsNullOrEmpty(key) || !liveIcons.TryGetValue(key, out icon) || !IsSameOwner(icon))
+                        continue;
 
-                hiddenIcons[key] = icon;
-                liveIcons.Remove(key);
-                count++;
+                    if (!SetHiddenState(icon.Identity, true))
+                    {
+                        LastHideHadErrors = true;
+                        continue;
+                    }
+
+                    hiddenIcons[key] = icon;
+                    liveIcons.Remove(key);
+                    count++;
+                }
+            }
+            finally
+            {
+                DisposeEntries(liveIcons);
             }
             return count;
-        }
-
-        internal bool TryHideOwnIcon(string tooltip)
-        {
-            List<IconSnapshotEntry> snapshot;
-            if (!RefreshShellProcess())
-                return false;
-            if (OwnIconHidden)
-                return true;
-            if (!TryGetIcons(out snapshot))
-                return false;
-
-            foreach (IconSnapshotEntry item in snapshot)
-            {
-                if (!String.Equals(tooltip, item.Tooltip, StringComparison.Ordinal))
-                    continue;
-                int processId;
-                uint threadId = GetWindowThreadProcessId(item.Identity.Window, out processId);
-                if (threadId == 0 || processId != currentProcessId)
-                    continue;
-                if (!SetHiddenState(item.Identity, true))
-                    return false;
-                hiddenOwnIcon = new IconEntry(item, processId, threadId, NativeWindows.ReadProcessStart(processId));
-                return true;
-            }
-            return false;
-        }
-
-        internal bool TryRestoreOwnIcon()
-        {
-            if (!OwnIconHidden)
-                return true;
-            if (!RefreshShellProcess())
-                return false;
-            if (OwnIconHidden && IsSameOwner(hiddenOwnIcon) && !SetHiddenState(hiddenOwnIcon.Identity, false))
-                return false;
-            hiddenOwnIcon = null;
-            return true;
-        }
-
-        internal void ForgetOwnIcon()
-        {
-            hiddenOwnIcon = null;
         }
 
         public int Restore()
@@ -152,13 +139,13 @@ namespace WindowHider
             {
                 if (!IsSameOwner(icon))
                 {
-                    hiddenIcons.Remove(icon.Key);
+                    RemoveHiddenIcon(icon.Key);
                     continue;
                 }
 
                 if (SetHiddenState(icon.Identity, false))
                 {
-                    hiddenIcons.Remove(icon.Key);
+                    RemoveHiddenIcon(icon.Key);
                     count++;
                 }
             }
@@ -168,7 +155,10 @@ namespace WindowHider
         public void Dispose()
         {
             Restore();
-            TryRestoreOwnIcon();
+            DisposeEntries(hiddenIcons);
+            foreach (Image image in thumbnails.Values)
+                image.Dispose();
+            thumbnails.Clear();
         }
 
         private bool RefreshShellProcess()
@@ -178,47 +168,45 @@ namespace WindowHider
             // Explorer forgets the notification icons when it exits.
             if (current != 0 && shellProcess != current)
             {
-                hiddenIcons.Clear();
-                hiddenOwnIcon = null;
+                DisposeEntries(hiddenIcons);
                 shellProcess = current;
             }
             return current != 0;
         }
 
-        private bool ScanIcons(int ownProcessId, out Dictionary<string, IconEntry> liveIcons)
+        private bool ScanIcons(int ownProcessId, bool captureAll, HashSet<string> captureKeys,
+            out Dictionary<string, IconEntry> liveIcons)
         {
             liveIcons = new Dictionary<string, IconEntry>(StringComparer.Ordinal);
             foreach (IconEntry icon in new List<IconEntry>(hiddenIcons.Values))
             {
                 if (!IsSameOwner(icon))
-                    hiddenIcons.Remove(icon.Key);
+                    RemoveHiddenIcon(icon.Key);
             }
 
-            List<IconSnapshotEntry> snapshot;
-            if (!RefreshShellProcess() || !TryGetIcons(out snapshot))
+            if (!RefreshShellProcess() || !TryGetIcons(ownProcessId, captureAll, captureKeys, out liveIcons))
                 return false;
 
-            var processStarts = new Dictionary<int, long>();
-            foreach (IconSnapshotEntry entry in snapshot)
-            {
-                int processId;
-                uint threadId = GetWindowThreadProcessId(entry.Identity.Window, out processId);
-                if (threadId == 0 || processId == ownProcessId || processId == currentProcessId)
-                    continue;
-
-                long processStart;
-                if (!processStarts.TryGetValue(processId, out processStart))
-                {
-                    processStart = NativeWindows.ReadProcessStart(processId);
-                    processStarts.Add(processId, processStart);
-                }
-
-                var icon = new IconEntry(entry, processId, threadId, processStart);
-                liveIcons[icon.Key] = icon;
-                // An application can set its tray icon visible again while the hide is active.
-                hiddenIcons.Remove(icon.Key);
-            }
+            // An application can set its tray icon visible again while the hide is active.
+            foreach (string key in liveIcons.Keys)
+                RemoveHiddenIcon(key);
             return true;
+        }
+
+        private void RemoveHiddenIcon(string key)
+        {
+            IconEntry icon;
+            if (!hiddenIcons.TryGetValue(key, out icon))
+                return;
+            hiddenIcons.Remove(key);
+            icon.Dispose();
+        }
+
+        private static void DisposeEntries(Dictionary<string, IconEntry> entries)
+        {
+            foreach (IconEntry icon in entries.Values)
+                icon.Dispose();
+            entries.Clear();
         }
 
         private static bool IsSameOwner(IconEntry icon)
@@ -246,11 +234,12 @@ namespace WindowHider
             return "进程 " + processId;
         }
 
-        private static bool TryGetIcons(out List<IconSnapshotEntry> icons)
+        private bool TryGetIcons(int ownProcessId, bool captureAll, HashSet<string> captureKeys,
+            out Dictionary<string, IconEntry> icons)
         {
             // Explorer's callback enumerates active icons, including the overflow area.
             // Items that already have NIS_HIDDEN are omitted on compatible shells.
-            icons = null;
+            icons = new Dictionary<string, IconEntry>(StringComparer.Ordinal);
             object instance = null;
             try
             {
@@ -259,13 +248,15 @@ namespace WindowHider
                 if (tray == null)
                     return false;
 
-                IconSnapshot snapshot = new IconSnapshot();
-                uint cookie;
-                if (tray.RegisterCallback(snapshot, out cookie) < 0)
-                    return false;
+                using (var snapshot = new IconSnapshot(currentProcessId, ownProcessId, captureAll, captureKeys))
+                {
+                    uint cookie;
+                    if (tray.RegisterCallback(snapshot, out cookie) < 0 || tray.UnregisterCallback(cookie) < 0)
+                        return false;
 
-                icons = snapshot.Finish();
-                return tray.UnregisterCallback(cookie) >= 0;
+                    icons = snapshot.Finish();
+                    return true;
+                }
             }
             catch (COMException)
             {
@@ -294,6 +285,83 @@ namespace WindowHider
             return Shell_NotifyIcon(ModifyIcon, ref data);
         }
 
+        private Image UpdateThumbnail(IconEntry icon)
+        {
+            Image previous;
+            thumbnails.TryGetValue(icon.Key, out previous);
+            Image image = icon.CreateThumbnail();
+            if (image == null && previous != null)
+                return previous;
+
+            if (image == null)
+                image = ReadFallbackThumbnail(icon.ExecutablePath);
+            if (previous != null)
+                previous.Dispose();
+            thumbnails[icon.Key] = image;
+            return image;
+        }
+
+        private static Image ReadFallbackThumbnail(string executablePath)
+        {
+            if (!String.IsNullOrEmpty(executablePath))
+            {
+                try
+                {
+                    using (Icon icon = Icon.ExtractAssociatedIcon(executablePath))
+                    {
+                        if (icon != null)
+                            return RenderThumbnail(icon);
+                    }
+                }
+                catch (ArgumentException) { }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (ExternalException) { }
+            }
+            return RenderThumbnail(SystemIcons.Application);
+        }
+
+        private static Bitmap RenderThumbnail(Icon icon)
+        {
+            Bitmap source = icon.ToBitmap();
+            if (source.Width == ThumbnailSize && source.Height == ThumbnailSize)
+                return source;
+
+            using (source)
+            {
+                var thumbnail = new Bitmap(ThumbnailSize, ThumbnailSize, PixelFormat.Format32bppArgb);
+                try
+                {
+                    using (Graphics graphics = Graphics.FromImage(thumbnail))
+                    {
+                        graphics.CompositingMode = CompositingMode.SourceCopy;
+                        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        graphics.DrawImage(source, new Rectangle(0, 0, ThumbnailSize, ThumbnailSize));
+                    }
+                    return thumbnail;
+                }
+                catch
+                {
+                    thumbnail.Dispose();
+                    throw;
+                }
+            }
+        }
+
+        private static bool HasVisiblePixels(Bitmap image)
+        {
+            for (int y = 0; y < image.Height; y++)
+            {
+                for (int x = 0; x < image.Width; x++)
+                {
+                    if (image.GetPixel(x, y).A != 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         private struct IconIdentity
         {
             public IntPtr Window;
@@ -301,80 +369,159 @@ namespace WindowHider
             public Guid Guid;
         }
 
-        private sealed class IconEntry
+        private sealed class IconEntry : IDisposable
         {
             internal readonly IconIdentity Identity;
             internal readonly string Key;
             internal readonly int ProcessId;
             internal readonly uint ThreadId;
             internal readonly long ProcessStart;
+            internal readonly string ExecutablePath;
             private readonly string displayName;
             private readonly string processName;
+            private SafeTrayIconHandle copiedIcon;
 
-            internal IconEntry(IconSnapshotEntry item, int processId, uint threadId, long processStart)
+            internal IconEntry(ref TrayNotificationItem item, int processId, uint threadId, long processStart,
+                bool captureAll, HashSet<string> captureKeys)
             {
-                Identity = item.Identity;
+                Identity = new IconIdentity { Window = item.Window, Id = item.Id, Guid = item.Guid };
                 ProcessId = processId;
                 ThreadId = threadId;
                 ProcessStart = processStart;
                 Key = String.Format(CultureInfo.InvariantCulture, "{0}:{1:X}:{2:X}:{3:X}:{4:X}:{5:N}",
                     processId, processStart, threadId, Identity.Window.ToInt64(), Identity.Id, Identity.Guid);
-                processName = GetProcessName(item.ExecutablePath, processId);
-                displayName = String.IsNullOrWhiteSpace(item.Tooltip)
+                ExecutablePath = Marshal.PtrToStringUni(item.ExecutablePath);
+                processName = GetProcessName(ExecutablePath, processId);
+                string tooltip = Marshal.PtrToStringUni(item.Tooltip);
+                displayName = String.IsNullOrWhiteSpace(tooltip)
                     ? processName
-                    : item.Tooltip.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+                    : tooltip.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+                // The callback's HICON belongs to Explorer and can change when the callback returns.
+                if (item.Icon != IntPtr.Zero && (captureAll || (captureKeys != null && captureKeys.Contains(Key))))
+                    copiedIcon = CopyIcon(item.Icon);
             }
 
-            internal TrayIconTarget ToTarget(bool hidden)
+            internal TrayIconTarget ToTarget(bool hidden, Image image)
             {
-                return new TrayIconTarget(Key, displayName, processName, ProcessId, hidden, false);
+                return new TrayIconTarget(Key, displayName, processName, ProcessId, hidden, image);
             }
-        }
 
-        private sealed class IconSnapshotEntry
-        {
-            internal readonly IconIdentity Identity;
-            internal readonly string ExecutablePath;
-            internal readonly string Tooltip;
-
-            internal IconSnapshotEntry(IconIdentity identity, IntPtr executablePath, IntPtr tooltip)
+            internal Image CreateThumbnail()
             {
-                Identity = identity;
-                ExecutablePath = Marshal.PtrToStringUni(executablePath);
-                Tooltip = Marshal.PtrToStringUni(tooltip);
+                if (copiedIcon == null)
+                    return null;
+
+                using (SafeTrayIconHandle handle = copiedIcon)
+                {
+                    copiedIcon = null;
+                    if (handle.IsInvalid)
+                        return null;
+                    try
+                    {
+                        using (Icon icon = Icon.FromHandle(handle.DangerousGetHandle()))
+                        {
+                            Bitmap image = RenderThumbnail(icon);
+                            if (HasVisiblePixels(image))
+                                return image;
+                            image.Dispose();
+                        }
+                    }
+                    catch (ArgumentException) { }
+                    catch (ExternalException) { }
+                }
+                return null;
+            }
+
+            public void Dispose()
+            {
+                if (copiedIcon == null)
+                    return;
+                copiedIcon.Dispose();
+                copiedIcon = null;
             }
         }
 
         [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-        private sealed class IconSnapshot : ITrayNotifyCallback
+        private sealed class IconSnapshot : ITrayNotifyCallback, IDisposable
         {
             private readonly object sync = new object();
-            private Dictionary<IconIdentity, IconSnapshotEntry> icons = new Dictionary<IconIdentity, IconSnapshotEntry>();
+            private readonly Dictionary<int, long> processStarts = new Dictionary<int, long>();
+            private readonly int controllerProcessId;
+            private readonly int ignoredProcessId;
+            private readonly bool captureAll;
+            private readonly HashSet<string> captureKeys;
+            private Dictionary<string, IconEntry> icons = new Dictionary<string, IconEntry>(StringComparer.Ordinal);
+
+            internal IconSnapshot(int controllerProcessId, int ignoredProcessId, bool captureAll, HashSet<string> captureKeys)
+            {
+                this.controllerProcessId = controllerProcessId;
+                this.ignoredProcessId = ignoredProcessId;
+                this.captureAll = captureAll;
+                this.captureKeys = captureKeys;
+            }
 
             public int Notify(uint eventType, ref TrayNotificationItem item)
             {
                 lock (sync)
                 {
-                    if (icons == null || item.Window == IntPtr.Zero)
+                    bool update = eventType == 0 || eventType == 1;
+                    if (icons == null || item.Window == IntPtr.Zero || (!update && eventType != 2))
                         return 0;
 
-                    var icon = new IconIdentity { Window = item.Window, Id = item.Id, Guid = item.Guid };
+                    int processId;
+                    uint threadId = GetWindowThreadProcessId(item.Window, out processId);
+                    if (threadId == 0 || processId == ignoredProcessId || processId == controllerProcessId)
+                        return 0;
+
+                    long processStart;
+                    if (!processStarts.TryGetValue(processId, out processStart))
+                    {
+                        processStart = NativeWindows.ReadProcessStart(processId);
+                        processStarts.Add(processId, processStart);
+                    }
+
+                    var icon = new IconEntry(ref item, processId, threadId, processStart, captureAll && update,
+                        update ? captureKeys : null);
+                    IconEntry previous;
+                    if (icons.TryGetValue(icon.Key, out previous))
+                        previous.Dispose();
                     if (eventType == 2)
-                        icons.Remove(icon);
-                    else if (eventType == 0 || eventType == 1)
-                        icons[icon] = new IconSnapshotEntry(icon, item.ExecutablePath, item.Tooltip);
+                        icons.Remove(icon.Key);
+                    else
+                        icons[icon.Key] = icon;
                 }
                 return 0;
             }
 
-            public List<IconSnapshotEntry> Finish()
+            internal Dictionary<string, IconEntry> Finish()
             {
                 lock (sync)
                 {
-                    var snapshot = new List<IconSnapshotEntry>(icons.Values);
+                    Dictionary<string, IconEntry> snapshot = icons;
                     icons = null;
                     return snapshot;
                 }
+            }
+
+            public void Dispose()
+            {
+                lock (sync)
+                {
+                    if (icons == null)
+                        return;
+                    DisposeEntries(icons);
+                    icons = null;
+                }
+            }
+        }
+
+        private sealed class SafeTrayIconHandle : SafeHandleZeroOrMinusOneIsInvalid
+        {
+            private SafeTrayIconHandle() : base(true) { }
+
+            protected override bool ReleaseHandle()
+            {
+                return DestroyIcon(handle);
             }
         }
 
@@ -410,6 +557,13 @@ namespace WindowHider
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+
+        [DllImport("user32.dll")]
+        private static extern SafeTrayIconHandle CopyIcon(IntPtr icon);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr icon);
 
         [DllImport("kernel32.dll")]
         private static extern int GetCurrentProcessId();

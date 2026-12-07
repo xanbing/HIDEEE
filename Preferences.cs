@@ -30,8 +30,12 @@ namespace WindowHider
     {
         internal static readonly Hotkey DefaultHide = new Hotkey(Keys.Q, Keys.Alt);
         internal static readonly Hotkey DefaultRestore = new Hotkey(Keys.P, Keys.Alt);
+        internal static readonly Hotkey DefaultTrayHide = new Hotkey(Keys.D1, Keys.Control);
+        internal static readonly Hotkey DefaultTrayRestore = new Hotkey(Keys.D2, Keys.Control);
         internal Hotkey Hide = DefaultHide;
         internal Hotkey Restore = DefaultRestore;
+        internal Hotkey TrayHide = DefaultTrayHide;
+        internal Hotkey TrayRestore = DefaultTrayRestore;
         internal List<SavedWindow> Targets = new List<SavedWindow>();
         internal readonly HashSet<string> TrayIconKeys = new HashSet<string>(StringComparer.Ordinal);
         private readonly string path;
@@ -61,6 +65,9 @@ namespace WindowHider
                         Hide = hide;
                         Restore = restore;
                     }
+                    var used = new HashSet<Hotkey> { Hide, Restore };
+                    TrayHide = ReadUniqueHotkey(root, "trayHide", DefaultTrayHide, used);
+                    TrayRestore = ReadUniqueHotkey(root, "trayRestore", DefaultTrayRestore, used);
                     foreach (XmlElement item in root.SelectNodes("window"))
                     {
                         string executable = item.GetAttribute("path");
@@ -71,7 +78,7 @@ namespace WindowHider
                     foreach (XmlElement item in root.SelectNodes("trayIcon"))
                     {
                         string key = item.GetAttribute("key");
-                        if (key.Length != 0)
+                        if (key.Length != 0 && key != "hideee")
                             TrayIconKeys.Add(key);
                     }
                 }
@@ -91,6 +98,24 @@ namespace WindowHider
             return new Hotkey();
         }
 
+        private static Hotkey ReadUniqueHotkey(XmlElement root, string name, Hotkey fallback, HashSet<Hotkey> used)
+        {
+            Hotkey saved = ReadHotkey(root, name);
+            if (saved.IsValid && used.Add(saved))
+                return saved;
+            if (used.Add(fallback))
+                return fallback;
+
+            // Existing profiles may already use the new tray defaults for windows.
+            for (Keys key = Keys.D3; key <= Keys.D5; key++)
+            {
+                var alternative = new Hotkey(key, Keys.Control);
+                if (used.Add(alternative))
+                    return alternative;
+            }
+            return fallback;
+        }
+
         internal bool Save()
         {
             string temporary = path + ".tmp";
@@ -102,6 +127,8 @@ namespace WindowHider
                     writer.WriteStartElement("windowHider");
                     WriteHotkey(writer, "hide", Hide);
                     WriteHotkey(writer, "restore", Restore);
+                    WriteHotkey(writer, "trayHide", TrayHide);
+                    WriteHotkey(writer, "trayRestore", TrayRestore);
                     foreach (SavedWindow window in Targets)
                     {
                         writer.WriteStartElement("window");
