@@ -10,6 +10,9 @@ namespace WindowHider
 {
     internal sealed class AppController : IDisposable
     {
+        private const string OwnTrayIconKey = "hideee";
+        private const string OwnTrayTooltip = "HIDEEE";
+
         private sealed class HiddenWindow
         {
             internal WindowTarget Target;
@@ -25,12 +28,14 @@ namespace WindowHider
         private readonly Timer checkTimer = new Timer { Interval = 100 };
         private readonly Dictionary<IntPtr, WindowTarget> selected = new Dictionary<IntPtr, WindowTarget>();
         private readonly Dictionary<IntPtr, HiddenWindow> hidden = new Dictionary<IntPtr, HiddenWindow>();
+        private HashSet<string> listedTrayIconKeys = new HashSet<string>(StringComparer.Ordinal);
         private List<WindowTarget> catalog = new List<WindowTarget>();
         private MainForm form;
         private NotifyIcon ownTrayIcon;
         private ContextMenuStrip ownTrayMenu;
         private Icon appIcon;
         private bool settingsWriteFailed;
+        private bool ownIconRemoved;
         private bool restoring;
         private bool disposed;
         private int ticks;
@@ -38,7 +43,7 @@ namespace WindowHider
         private int windowCount;
         private int rejectedCount;
         private bool trayErrors;
-        private HashSet<int> hidingProcesses;
+        private string[] hidingTrayIconKeys = new string[0];
 
         internal AppController() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "WindowHider", "settings.xml")) { }
@@ -55,7 +60,7 @@ namespace WindowHider
 
             string error;
             if (hotkeys.TryConfigure(HideHotkey, RestoreHotkey, out error))
-                Status = "勾选窗口后，使用快捷键批量隐藏或恢复。";
+                Status = "勾选要一起隐藏的窗口或托盘图标。";
             else
             {
                 hotkeys.RegisterAvailable(HideHotkey);
@@ -67,23 +72,44 @@ namespace WindowHider
         internal Hotkey HideHotkey { get { return preferences.Hide; } }
         internal Hotkey RestoreHotkey { get { return preferences.Restore; } }
         internal ICollection<IntPtr> SelectedHandles { get { return new List<IntPtr>(selected.Keys); } }
-        internal bool HasHiddenTargets { get { return hidden.Count > 0 || tray.HasHiddenIcons; } }
+        internal ICollection<string> SelectedTrayIconKeys { get { return new List<string>(preferences.TrayIconKeys); } }
+        internal bool CanEnumerateExternalTrayIcons { get { return tray.LastEnumerationSucceeded; } }
+        internal bool HasHiddenTargets
+        {
+            get { return hidden.Count > 0 || tray.HasHiddenIcons || OwnTrayIconHidden || OwnWindowNeedsShowing; }
+        }
         internal string Status { get; private set; }
         internal event EventHandler StateChanged;
+
+        private bool OwnTrayIconHidden { get { return ownIconRemoved || tray.OwnIconHidden; } }
+        private bool OwnWindowNeedsShowing
+        {
+            get { return form != null && !form.IsDisposed && (!form.Visible || form.WindowState == FormWindowState.Minimized); }
+        }
 
         internal void Attach(MainForm mainForm)
         {
             form = mainForm;
             appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            Icon icon = appIcon ?? SystemIcons.Application;
-            form.Icon = icon;
+            form.Icon = appIcon ?? SystemIcons.Application;
             ownTrayMenu = new ContextMenuStrip();
             ownTrayMenu.Items.Add("打开窗口", null, delegate { Open(); });
-            ownTrayMenu.Items.Add("隐藏选定窗口", null, delegate { HideTargets(); });
-            ownTrayMenu.Items.Add("恢复窗口", null, delegate { RestoreTargets(); });
+            ownTrayMenu.Items.Add("隐藏", null, delegate { HideTargets(); });
+            ownTrayMenu.Items.Add("恢复显示", null, delegate { RestoreTargets(); });
             ownTrayMenu.Items.Add(new ToolStripSeparator());
             ownTrayMenu.Items.Add("退出", null, delegate { form.Close(); });
-            ownTrayIcon = new NotifyIcon { Icon = icon, Text = "HIDEEE", ContextMenuStrip = ownTrayMenu, Visible = true };
+            CreateOwnTrayIcon();
+        }
+
+        private void CreateOwnTrayIcon()
+        {
+            ownTrayIcon = new NotifyIcon
+            {
+                Icon = appIcon ?? SystemIcons.Application,
+                Text = OwnTrayTooltip,
+                ContextMenuStrip = ownTrayMenu,
+                Visible = true
+            };
             ownTrayIcon.MouseDoubleClick += delegate(object sender, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left) Open();
@@ -92,8 +118,22 @@ namespace WindowHider
 
         internal void MinimizeToNotificationArea()
         {
+            RestoreOwnTrayIcon();
             if (form != null)
                 form.Hide();
+        }
+
+        private void RestoreOwnTrayIcon()
+        {
+            if (!OwnTrayIconHidden)
+                return;
+            if (!ownIconRemoved && tray.TryRestoreOwnIcon())
+                return;
+            if (ownTrayIcon != null)
+                ownTrayIcon.Dispose();
+            tray.ForgetOwnIcon();
+            CreateOwnTrayIcon();
+            ownIconRemoved = false;
         }
 
         private void Open()
@@ -124,6 +164,29 @@ namespace WindowHider
             }
             return listed.Values.OrderBy(target => target.ProcessName, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(target => target.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        internal IList<TrayIconTarget> EnumerateTrayIcons()
+        {
+            IList<TrayIconTarget> external = tray.EnumerateIcons(processId);
+            var icons = new List<TrayIconTarget>(external.Count + 1);
+            if (ownTrayIcon != null || ownIconRemoved)
+                icons.Add(new TrayIconTarget(OwnTrayIconKey, OwnTrayTooltip, OwnTrayTooltip, processId, OwnTrayIconHidden, true));
+            icons.AddRange(external.OrderBy(icon => icon.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(icon => icon.ProcessName, StringComparer.CurrentCultureIgnoreCase));
+            listedTrayIconKeys = new HashSet<string>(icons.Select(icon => icon.Key), StringComparer.Ordinal);
+            return icons;
+        }
+
+        internal void SetSelectedTrayIconKeys(IEnumerable<string> keys)
+        {
+            var requested = new HashSet<string>(keys, StringComparer.Ordinal);
+            preferences.TrayIconKeys.RemoveWhere(key => !requested.Contains(key)
+                || (CanEnumerateExternalTrayIcons && !listedTrayIconKeys.Contains(key)));
+            preferences.TrayIconKeys.UnionWith(requested.Where(listedTrayIconKeys.Contains));
+            settingsWriteFailed = !preferences.Save();
+            int selectedCount = preferences.TrayIconKeys.Count(listedTrayIconKeys.Contains);
+            Publish("已选择 " + selectedCount + " 个托盘图标。");
         }
 
         private void RefreshCatalog()
@@ -215,37 +278,35 @@ namespace WindowHider
         internal void HideTargets()
         {
             RefreshCatalog();
-            if (selected.Count == 0)
-            {
-                Publish("请先勾选要隐藏的窗口。");
-                return;
-            }
-
             bool supersedingRestore = checkTimer.Enabled && restoring;
             checkTimer.Stop();
             rejectedCount = 0;
-            var processes = new HashSet<int>();
             foreach (WindowTarget owned in NativeWindows.OwnedWindows(selected.Keys))
                 QueueHide(owned, false, supersedingRestore);
             foreach (WindowTarget target in selected.Values)
-            {
-                if (QueueHide(target, true, supersedingRestore))
-                    processes.Add(target.ProcessId);
-            }
+                QueueHide(target, true, supersedingRestore);
 
+            if (form != null && !form.IsDisposed)
+                form.Hide();
+            if (ownTrayIcon != null && preferences.TrayIconKeys.Contains(OwnTrayIconKey) && !tray.TryHideOwnIcon(OwnTrayTooltip))
+            {
+                ownTrayIcon.Dispose();
+                ownTrayIcon = null;
+                ownIconRemoved = true;
+            }
             restoring = false;
-            hidingProcesses = processes;
-            tray.HideForProcesses(processes);
+            hidingTrayIconKeys = preferences.TrayIconKeys.Where(key => key != OwnTrayIconKey).ToArray();
+            tray.HideSelected(hidingTrayIconKeys);
             trayErrors = tray.LastHideHadErrors;
             ticks = 0;
             checkTimer.Start();
-            Publish("正在隐藏选定窗口…");
+            Publish("正在隐藏…");
         }
 
-        private bool QueueHide(WindowTarget target, bool listEntry, bool supersedingRestore)
+        private void QueueHide(WindowTarget target, bool listEntry, bool supersedingRestore)
         {
             if (!NativeWindows.StillExists(target))
-                return false;
+                return;
 
             HiddenWindow state;
             if (hidden.TryGetValue(target.Handle, out state) && !state.Target.IsSameWindow(target))
@@ -255,7 +316,7 @@ namespace WindowHider
             }
             bool visible = NativeWindows.IsWindowVisible(target.Handle);
             if (!visible && (state == null || !supersedingRestore))
-                return state != null;
+                return;
 
             if (visible)
             {
@@ -271,19 +332,18 @@ namespace WindowHider
             if (!NativeWindows.Hide(target.Handle))
             {
                 rejectedCount++;
-                return false;
+                return;
             }
             state.ListEntry |= listEntry;
             if (listEntry) state.Target = target;
             hidden[target.Handle] = state;
-            return true;
         }
 
         internal void RestoreTargets()
         {
             if (!HasHiddenTargets)
             {
-                if (!checkTimer.Enabled) Publish("当前没有需要恢复的窗口。");
+                if (!checkTimer.Enabled) Publish("当前没有需要恢复的项目。");
                 return;
             }
             checkTimer.Stop();
@@ -292,9 +352,19 @@ namespace WindowHider
             windowCount = 0;
             QueueRestoreWindows();
             trayCount = tray.Restore();
+            if (OwnTrayIconHidden)
+            {
+                RestoreOwnTrayIcon();
+                trayCount++;
+            }
+            if (OwnWindowNeedsShowing)
+            {
+                Open();
+                windowCount++;
+            }
             ticks = 0;
             checkTimer.Start();
-            Publish("正在恢复窗口…");
+            Publish("正在恢复…");
         }
 
         private void QueueRestoreWindows()
@@ -329,13 +399,18 @@ namespace WindowHider
                     pending++;
             }
 
-            if (!restoring && ticks == 2 && hidingProcesses.Count > 0)
+            if (!restoring && hidingTrayIconKeys.Length != 0)
             {
-                // Some applications create their notification icon in response to being hidden.
-                tray.HideForProcesses(hidingProcesses);
-                trayErrors |= tray.LastHideHadErrors;
+                if (ticks < 2)
+                    return;
+                if (ticks == 2)
+                {
+                    // Apps can re-add the same tray icon when their window becomes hidden.
+                    tray.HideSelected(hidingTrayIconKeys);
+                    trayErrors |= tray.LastHideHadErrors;
+                }
             }
-            if ((!restoring && ticks < 2) || (pending > 0 && ticks < 11))
+            if (pending > 0 && ticks < 11)
                 return;
 
             checkTimer.Stop();
@@ -347,7 +422,10 @@ namespace WindowHider
                 return;
             }
             windowCount = hidden.Values.Count(entry => entry.ListEntry && !NativeWindows.IsWindowVisible(entry.Target.Handle));
-            Publish("已隐藏 " + windowCount + " 个窗口、" + tray.HiddenIconCount + " 个托盘图标。"
+            if (form != null && !form.IsDisposed && !form.Visible)
+                windowCount++;
+            int hiddenIconCount = tray.HiddenIconCount + (OwnTrayIconHidden ? 1 : 0);
+            Publish("已隐藏 " + windowCount + " 个窗口、" + hiddenIconCount + " 个托盘图标。"
                 + (pending > 0 || rejectedCount > 0 ? " 部分窗口未完成隐藏。" : "")
                 + (trayErrors ? " 当前无法隐藏部分托盘图标。" : ""));
         }

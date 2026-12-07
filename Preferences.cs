@@ -33,6 +33,7 @@ namespace WindowHider
         internal Hotkey Hide = DefaultHide;
         internal Hotkey Restore = DefaultRestore;
         internal List<SavedWindow> Targets = new List<SavedWindow>();
+        internal readonly HashSet<string> TrayIconKeys = new HashSet<string>(StringComparer.Ordinal);
         private readonly string path;
 
         internal Preferences(string path)
@@ -66,6 +67,12 @@ namespace WindowHider
                         string title = item.GetAttribute("title");
                         if (executable.Length != 0 && title.Length != 0)
                             Targets.Add(new SavedWindow(executable, item.GetAttribute("class"), title));
+                    }
+                    foreach (XmlElement item in root.SelectNodes("trayIcon"))
+                    {
+                        string key = item.GetAttribute("key");
+                        if (key.Length != 0)
+                            TrayIconKeys.Add(key);
                     }
                 }
             }
@@ -101,6 +108,12 @@ namespace WindowHider
                         writer.WriteAttributeString("path", window.Path);
                         writer.WriteAttributeString("class", window.ClassName);
                         writer.WriteAttributeString("title", window.Title);
+                        writer.WriteEndElement();
+                    }
+                    foreach (string key in TrayIconKeys)
+                    {
+                        writer.WriteStartElement("trayIcon");
+                        writer.WriteAttributeString("key", key);
                         writer.WriteEndElement();
                     }
                     writer.WriteEndElement();

@@ -11,17 +11,19 @@ namespace WindowHider
         private static readonly Color Secondary = Color.FromArgb(74, 95, 108);
         private static readonly Color Surface = Color.FromArgb(247, 249, 250);
         private static readonly Color Accent = Color.FromArgb(0, 111, 103);
-        private static readonly Color InactiveAccent = Color.FromArgb(219, 232, 231);
         private static readonly Color Error = Color.FromArgb(163, 39, 42);
 
         private readonly AppController _controller;
+        private readonly TabControl _targetTabs;
+        private readonly TabPage _trayPage;
         private readonly ListView _windows;
+        private readonly ListView _trayIcons;
+        private readonly Label _targetHint;
         private readonly ShortcutBox _hideShortcut;
         private readonly ShortcutBox _restoreShortcut;
-        private readonly Button _hide;
         private readonly Button _restore;
         private readonly Label _status;
-        private bool _loadingWindows;
+        private bool _updatingTargets;
         private bool _shown;
 
         internal MainForm(AppController controller)
@@ -34,8 +36,8 @@ namespace WindowHider
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Surface;
             ForeColor = Ink;
-            ClientSize = new Size(700, 510);
-            MinimumSize = new Size(620, 475);
+            ClientSize = new Size(700, 540);
+            MinimumSize = new Size(620, 510);
             StartPosition = FormStartPosition.CenterScreen;
 
             var layout = new TableLayoutPanel
@@ -71,7 +73,7 @@ namespace WindowHider
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             layout.Controls.Add(body, 0, 1);
 
-            var windowHeading = new TableLayoutPanel
+            var targetHeading = new TableLayoutPanel
             {
                 ColumnCount = 2,
                 RowCount = 1,
@@ -79,40 +81,45 @@ namespace WindowHider
                 Margin = Padding.Empty,
                 TabIndex = 0
             };
-            windowHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            windowHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96F));
-            var windowLabel = CreateLabel("目标窗口", Ink);
-            windowLabel.Font = new Font(Font, FontStyle.Bold);
-            windowHeading.Controls.Add(windowLabel, 0, 0);
+            targetHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            targetHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96F));
+            var targetLabel = CreateLabel("隐藏目标", Ink);
+            targetLabel.Font = new Font(Font, FontStyle.Bold);
+            targetHeading.Controls.Add(targetLabel, 0, 0);
             var refresh = CreateButton("刷新列表", 96, false);
             refresh.Dock = DockStyle.Fill;
             refresh.Margin = new Padding(0, 0, 0, 5);
-            refresh.Click += delegate { RefreshWindowList(); };
-            windowHeading.Controls.Add(refresh, 1, 0);
-            body.Controls.Add(windowHeading, 0, 0);
+            refresh.AccessibleDescription = "刷新当前选项卡中的可选项目。";
+            refresh.Click += delegate { RefreshActiveTargetList(); };
+            targetHeading.Controls.Add(refresh, 1, 0);
+            body.Controls.Add(targetHeading, 0, 0);
 
-            _windows = new ListView
+            _targetTabs = new TabControl
             {
-                AccessibleName = "目标窗口",
-                AccessibleDescription = "勾选要隐藏的窗口。用方向键移动，用空格勾选。",
+                AccessibleName = "隐藏目标类型",
                 Dock = DockStyle.Fill,
                 Margin = Padding.Empty,
-                TabIndex = 1,
-                View = View.Details,
-                CheckBoxes = true,
-                FullRowSelect = true,
-                HeaderStyle = ColumnHeaderStyle.Nonclickable,
-                HideSelection = false,
-                MultiSelect = false,
-                UseCompatibleStateImageBehavior = false
+                TabIndex = 1
             };
-            _windows.Columns.Add("窗口标题");
-            _windows.Columns.Add("程序");
-            _windows.Columns.Add("状态");
+            _windows = CreateTargetList("目标窗口", "窗口标题");
             _windows.ItemChecked += WindowChecked;
-            _windows.SizeChanged += delegate { SizeWindowColumns(); };
-            body.Controls.Add(_windows, 0, 1);
-            body.Controls.Add(CreateLabel("托盘图标按程序隐藏。同一程序的多个窗口可能共用一个图标。", Secondary), 0, 2);
+            var windowPage = new TabPage("目标窗口") { Padding = new Padding(5), UseVisualStyleBackColor = true };
+            windowPage.Controls.Add(_windows);
+            _targetTabs.TabPages.Add(windowPage);
+
+            _trayIcons = CreateTargetList("托盘图标", "图标名称");
+            _trayIcons.ItemChecked += TrayIconChecked;
+            _trayPage = new TabPage("托盘图标") { Padding = new Padding(5), UseVisualStyleBackColor = true };
+            _trayPage.Controls.Add(_trayIcons);
+            _targetTabs.TabPages.Add(_trayPage);
+            _targetTabs.SelectedIndexChanged += delegate
+            {
+                if (_shown)
+                    RefreshActiveTargetList();
+            };
+            body.Controls.Add(_targetTabs, 0, 1);
+            _targetHint = CreateLabel(string.Empty, Secondary);
+            body.Controls.Add(_targetHint, 0, 2);
 
             var shortcutRow = new FlowLayoutPanel
             {
@@ -150,14 +157,14 @@ namespace WindowHider
             tuckAway.TabIndex = 0;
             tuckAway.Click += delegate { _controller.MinimizeToNotificationArea(); };
             actions.Controls.Add(tuckAway, 0, 0);
-            _restore = CreateButton("恢复窗口", 96, false);
+            _restore = CreateButton("立即恢复", 96, false);
             _restore.TabIndex = 1;
             _restore.Click += delegate { _controller.RestoreTargets(); };
             actions.Controls.Add(_restore, 2, 0);
-            _hide = CreateButton("隐藏所选窗口", 111, true);
-            _hide.TabIndex = 2;
-            _hide.Click += delegate { _controller.HideTargets(); };
-            actions.Controls.Add(_hide, 3, 0);
+            var hide = CreateButton("立即隐藏", 111, true);
+            hide.TabIndex = 2;
+            hide.Click += delegate { _controller.HideTargets(); };
+            actions.Controls.Add(hide, 3, 0);
             body.Controls.Add(actions, 0, 6);
 
             _status = CreateLabel(string.Empty, Ink);
@@ -196,7 +203,7 @@ namespace WindowHider
         {
             base.OnShown(e);
             _shown = true;
-            RefreshWindowList();
+            RefreshActiveTargetList();
             ActiveControl = _windows;
         }
 
@@ -204,7 +211,7 @@ namespace WindowHider
         {
             base.OnVisibleChanged(e);
             if (_shown && Visible)
-                RefreshWindowList();
+                RefreshActiveTargetList();
         }
 
         protected override void Dispose(bool disposing)
@@ -231,7 +238,7 @@ namespace WindowHider
             var title = CreateLabel(Text, Color.White);
             title.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
             header.Controls.Add(title, 0, 0);
-            header.Controls.Add(CreateLabel("快捷键在本工具运行时全局生效。", Color.FromArgb(210, 230, 235)), 0, 1);
+            header.Controls.Add(CreateLabel("HIDEEE 主窗口也会随快捷键隐藏和恢复。", Color.FromArgb(210, 230, 235)), 0, 1);
             return header;
         }
 
@@ -271,6 +278,30 @@ namespace WindowHider
             return button;
         }
 
+        private static ListView CreateTargetList(string name, string firstColumn)
+        {
+            var list = new ListView
+            {
+                AccessibleName = name,
+                AccessibleDescription = "用方向键移动，用空格勾选或取消。",
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+                TabIndex = 0,
+                View = View.Details,
+                CheckBoxes = true,
+                FullRowSelect = true,
+                HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                HideSelection = false,
+                MultiSelect = false,
+                UseCompatibleStateImageBehavior = false
+            };
+            list.Columns.Add(firstColumn);
+            list.Columns.Add("程序");
+            list.Columns.Add("状态");
+            list.SizeChanged += delegate { SizeTargetColumns(list); };
+            return list;
+        }
+
         private static void AddShortcutEditor(FlowLayoutPanel row, ShortcutBox box, int index)
         {
             var label = CreateLabel(box.AccessibleName, Ink);
@@ -307,98 +338,148 @@ namespace WindowHider
                 return;
             }
 
-            if (_shown && Visible && !_loadingWindows)
-                RefreshWindowList();
+            if (_shown && Visible && !_updatingTargets)
+                RefreshActiveTargetList();
             else
                 UpdateStatus();
         }
 
-        private void RefreshWindowList()
+        private void RefreshActiveTargetList()
         {
-            var focusedWindow = _windows.FocusedItem == null ? null : _windows.FocusedItem.Tag as WindowTarget;
-            IList<WindowTarget> available = _controller.EnumerateWindows();
-            var selectedHandles = new HashSet<IntPtr>(_controller.SelectedHandles);
-            _loadingWindows = true;
-            _windows.BeginUpdate();
+            if (_updatingTargets)
+                return;
 
+            _updatingTargets = true;
             try
             {
-                _windows.Items.Clear();
-                foreach (WindowTarget window in available)
-                {
-                    var row = new ListViewItem(window.Title)
-                    {
-                        Tag = window,
-                        Checked = selectedHandles.Contains(window.Handle)
-                    };
-                    row.SubItems.Add(window.ProcessName);
-                    row.SubItems.Add(window.IsHidden ? "已隐藏" : "未隐藏");
-                    _windows.Items.Add(row);
+                if (_targetTabs.SelectedTab == _trayPage)
+                    RefreshTrayList();
+                else
+                    RefreshWindowList();
+            }
+            finally
+            {
+                _updatingTargets = false;
+            }
+            UpdateStatus();
+        }
 
-                    if (focusedWindow != null && window.Handle == focusedWindow.Handle)
-                    {
-                        row.Focused = true;
-                        row.Selected = true;
-                    }
+        private void RefreshWindowList()
+        {
+            IList<WindowTarget> windows = _controller.EnumerateWindows();
+            var selected = new HashSet<IntPtr>(_controller.SelectedHandles);
+            var rows = new List<ListViewItem>(windows.Count);
+            foreach (WindowTarget window in windows)
+                rows.Add(CreateTargetRow(window.Handle, window.Title, window.ProcessName, window.IsHidden, selected.Contains(window.Handle)));
+
+            ReplaceTargetRows(_windows, rows);
+            _targetHint.Text = "勾选窗口后，隐藏时也会收起对应的任务栏按钮。";
+        }
+
+        private void RefreshTrayList()
+        {
+            IList<TrayIconTarget> icons = _controller.EnumerateTrayIcons();
+            var selected = new HashSet<string>(_controller.SelectedTrayIconKeys);
+            var rows = new List<ListViewItem>(icons.Count);
+            foreach (TrayIconTarget icon in icons)
+            {
+                string process = icon.IsOwn ? icon.ProcessName + "（本工具）" : icon.ProcessName;
+                rows.Add(CreateTargetRow(icon.Key, icon.DisplayName, process, icon.IsHidden, selected.Contains(icon.Key)));
+            }
+
+            ReplaceTargetRows(_trayIcons, rows);
+            if (icons.Count == 0)
+                _targetHint.Text = "未读取到托盘图标。可点击“刷新列表”重试。";
+            else if (!_controller.CanEnumerateExternalTrayIcons)
+                _targetHint.Text = "当前只列出 HIDEEE 自己的托盘图标。可刷新列表后重试。";
+            else
+                _targetHint.Text = "逐个勾选要隐藏的图标。勾选 HIDEEE 也会隐藏本工具的托盘图标。";
+        }
+
+        private static ListViewItem CreateTargetRow(object key, string name, string process, bool hidden, bool isChecked)
+        {
+            var row = new ListViewItem(name) { Tag = key, Checked = isChecked };
+            row.SubItems.Add(process);
+            row.SubItems.Add(hidden ? "已隐藏" : "未隐藏");
+            return row;
+        }
+
+        private static void ReplaceTargetRows(ListView list, List<ListViewItem> rows)
+        {
+            object focusedKey = list.FocusedItem == null ? null : list.FocusedItem.Tag;
+            list.BeginUpdate();
+            try
+            {
+                list.Items.Clear();
+                list.Items.AddRange(rows.ToArray());
+                foreach (ListViewItem row in rows)
+                {
+                    if (!Equals(row.Tag, focusedKey))
+                        continue;
+
+                    row.Focused = true;
+                    row.Selected = true;
+                    break;
                 }
             }
             finally
             {
-                _windows.EndUpdate();
-                _loadingWindows = false;
+                list.EndUpdate();
             }
-
-            SizeWindowColumns();
-            UpdateStatus();
+            SizeTargetColumns(list);
         }
 
         private void WindowChecked(object sender, ItemCheckedEventArgs e)
         {
-            if (_loadingWindows)
-                return;
+            if (!_updatingTargets)
+                SaveTargetCheck((IntPtr)e.Item.Tag, e.Item.Checked, _controller.SelectedHandles, _controller.SetSelectedHandles);
+        }
 
-            var window = (WindowTarget)e.Item.Tag;
-            var selectedHandles = new HashSet<IntPtr>(_controller.SelectedHandles);
-            if (e.Item.Checked)
-                selectedHandles.Add(window.Handle);
+        private void TrayIconChecked(object sender, ItemCheckedEventArgs e)
+        {
+            if (!_updatingTargets)
+                SaveTargetCheck((string)e.Item.Tag, e.Item.Checked, _controller.SelectedTrayIconKeys, _controller.SetSelectedTrayIconKeys);
+        }
+
+        private void SaveTargetCheck<T>(T key, bool isChecked, ICollection<T> current, Action<IEnumerable<T>> setSelected)
+        {
+            var selected = new HashSet<T>(current);
+            if (isChecked)
+                selected.Add(key);
             else
-                selectedHandles.Remove(window.Handle);
+                selected.Remove(key);
 
-            _loadingWindows = true;
+            _updatingTargets = true;
             try
             {
-                _controller.SetSelectedHandles(selectedHandles);
+                setSelected(selected);
             }
             finally
             {
-                _loadingWindows = false;
+                _updatingTargets = false;
             }
             UpdateStatus();
         }
 
-        private void SizeWindowColumns()
+        private static void SizeTargetColumns(ListView list)
         {
-            int available = _windows.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 5;
+            int available = list.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 5;
             if (available < 100)
                 return;
 
             int programWidth = Math.Max(105, available / 4);
             int statusWidth = Math.Max(75, available / 7);
-            _windows.Columns[0].Width = Math.Max(70, available - programWidth - statusWidth);
-            _windows.Columns[1].Width = programWidth;
-            _windows.Columns[2].Width = statusWidth;
+            list.Columns[0].Width = Math.Max(70, available - programWidth - statusWidth);
+            list.Columns[1].Width = programWidth;
+            list.Columns[2].Width = statusWidth;
         }
 
         private void UpdateStatus()
         {
-            int selectionCount = _controller.SelectedHandles.Count;
-            _hide.Enabled = selectionCount > 0;
-            _hide.BackColor = _hide.Enabled ? Accent : InactiveAccent;
-            _hide.FlatAppearance.BorderColor = _hide.BackColor;
             _restore.Enabled = _controller.HasHiddenTargets;
             string message = _controller.Status;
             if (string.IsNullOrEmpty(message))
-                message = selectionCount == 0 ? "勾选要隐藏的窗口。" : string.Format("已选择 {0} 个窗口。", selectionCount);
+                message = string.Format("已选择 {0} 个窗口和 {1} 个托盘图标。", _controller.SelectedHandles.Count, _controller.SelectedTrayIconKeys.Count);
             SetShortcutFeedback(message, false);
         }
 

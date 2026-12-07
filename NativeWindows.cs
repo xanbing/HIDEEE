@@ -188,7 +188,7 @@ namespace WindowHider
                 && (target.ProcessStart == 0 || ReadProcessStart(processId) == target.ProcessStart);
         }
 
-        private static long ReadProcessStart(int processId)
+        internal static long ReadProcessStart(int processId)
         {
             IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
             if (handle == IntPtr.Zero)
